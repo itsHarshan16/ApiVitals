@@ -4,7 +4,9 @@ import api, { getErrorMessage } from '../api/client.js';
 export default function AddEndpointForm({ onEndpointAdded }) {
   const [name, setName] = useState('');
   const [url, setUrl] = useState('');
+  const [method, setMethod] = useState('GET');
   const [interval, setInterval] = useState(300);
+  const [expectedStatus, setExpectedStatus] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
 
@@ -22,13 +24,17 @@ export default function AddEndpointForm({ onEndpointAdded }) {
       const response = await api.post('/endpoints', {
         name: name.trim(),
         url: url.trim(),
+        httpMethod: method,
         checkIntervalSeconds: Number(interval),
+        expectedStatusCode: expectedStatus ? Number(expectedStatus) : null,
       });
 
       onEndpointAdded(response.data);
       setName('');
       setUrl('');
+      setMethod('GET');
       setInterval(300);
+      setExpectedStatus('');
     } catch (err) {
       setError(getErrorMessage(err));
     } finally {
@@ -41,7 +47,7 @@ export default function AddEndpointForm({ onEndpointAdded }) {
       <h2>Register New Monitored Endpoint</h2>
       {error && <p className="error" style={{ marginBottom: '1rem' }}>{error}</p>}
       <form onSubmit={handleSubmit} className="form-row">
-        <label>
+        <label style={{ flex: '1 1 180px' }}>
           Endpoint Name
           <input
             type="text"
@@ -53,7 +59,7 @@ export default function AddEndpointForm({ onEndpointAdded }) {
           />
         </label>
 
-        <label style={{ flex: 2 }}>
+        <label style={{ flex: '2 1 240px' }}>
           Target URL
           <input
             type="url"
@@ -64,8 +70,20 @@ export default function AddEndpointForm({ onEndpointAdded }) {
           />
         </label>
 
-        <label className="small">
-          Check Every (sec)
+        <label style={{ flex: '0 0 110px' }}>
+          Method
+          <select value={method} onChange={(e) => setMethod(e.target.value)}>
+            <option value="GET">GET</option>
+            <option value="POST">POST</option>
+            <option value="PUT">PUT</option>
+            <option value="DELETE">DELETE</option>
+            <option value="PATCH">PATCH</option>
+            <option value="HEAD">HEAD</option>
+          </select>
+        </label>
+
+        <label style={{ flex: '0 0 130px' }}>
+          Cadence
           <select value={interval} onChange={(e) => setInterval(e.target.value)}>
             <option value="30">30 seconds</option>
             <option value="60">1 minute</option>
@@ -75,8 +93,20 @@ export default function AddEndpointForm({ onEndpointAdded }) {
           </select>
         </label>
 
-        <button type="submit" disabled={loading} style={{ alignSelf: 'flex-end', height: '42px' }}>
-          {loading ? 'Adding...' : '+ Add Endpoint'}
+        <label style={{ flex: '0 0 120px' }}>
+          Expected HTTP
+          <input
+            type="number"
+            placeholder="200"
+            min="100"
+            max="599"
+            value={expectedStatus}
+            onChange={(e) => setExpectedStatus(e.target.value)}
+          />
+        </label>
+
+        <button type="submit" disabled={loading} style={{ alignSelf: 'flex-end', height: '42px', padding: '0 1.25rem' }}>
+          {loading ? 'Adding...' : '+ Add'}
         </button>
       </form>
     </div>
