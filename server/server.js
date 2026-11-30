@@ -504,8 +504,11 @@ app.get('/api/endpoints', requireAuth, async (req, res) => {
           id: ep.id,
           name: ep.name,
           url: ep.url,
-          enabled: Boolean(ep.enabled),
+          httpMethod: ep.http_method || 'GET',
           checkIntervalSeconds: ep.check_interval_seconds,
+          expectedStatusCode: ep.expected_status_code,
+          headers: ep.headers,
+          enabled: Boolean(ep.enabled),
           createdAt: ep.created_at,
           owner: {
             email: ep.owner_email,
@@ -535,7 +538,7 @@ app.get('/api/endpoints', requireAuth, async (req, res) => {
 // Create Endpoint
 app.post('/api/endpoints', requireAuth, validators.createEndpoint, handleValidation, async (req, res) => {
   try {
-    const { name, url, checkIntervalSeconds } = req.body;
+    const { name, url, checkIntervalSeconds, httpMethod, expectedStatusCode, headers } = req.body;
     if (!name || !url) {
       return res.status(400).json({ message: 'Name and URL are required.' });
     }
@@ -544,18 +547,24 @@ app.post('/api/endpoints', requireAuth, validators.createEndpoint, handleValidat
     await validateUrlSafety(cleanUrl);
 
     const interval = Math.min(Math.max(Number(checkIntervalSeconds) || 300, 10), 86400);
+    const method = (httpMethod || 'GET').toUpperCase();
+    const expected = expectedStatusCode ? Number(expectedStatusCode) : null;
+    const customHeaders = headers && typeof headers === 'object' ? JSON.stringify(headers) : (headers || null);
 
     const [result] = await pool.query(
-      'INSERT INTO monitored_endpoints (user_id, name, url, check_interval_seconds) VALUES (?, ?, ?, ?)',
-      [req.user.id, name.trim(), cleanUrl, interval]
+      'INSERT INTO monitored_endpoints (user_id, name, url, http_method, check_interval_seconds, expected_status_code, headers) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      [req.user.id, name.trim(), cleanUrl, method, interval, expected, customHeaders]
     );
 
     res.status(200).json({
       id: result.insertId,
       name: name.trim(),
       url: cleanUrl,
-      enabled: true,
+      httpMethod: method,
       checkIntervalSeconds: interval,
+      expectedStatusCode: expected,
+      headers: customHeaders,
+      enabled: true,
       createdAt: new Date().toISOString(),
       owner: {
         email: req.user.email,
@@ -604,30 +613,54 @@ app.put('/api/endpoints/:id', requireAuth, validators.updateEndpoint, handleVali
       return res.status(404).json({ message: 'Endpoint not found or unauthorized.' });
     }
 
-    const { name, url, checkIntervalSeconds, enabled } = req.body;
+    const { name, url, checkIntervalSeconds, enabled, isActive, httpMethod, expectedStatusCode, headers } = req.body;
     const newName = name !== undefined ? name.trim() : ep.name;
     const newUrl = url !== undefined ? url.trim() : ep.url;
     if (url !== undefined) {
       await validateUrlSafety(newUrl);
     }
     const newInterval = checkIntervalSeconds !== undefined ? Number(checkIntervalSeconds) : ep.check_interval_seconds;
-    const newEnabled = enabled !== undefined ? (enabled ? 1 : 0) : ep.enabled;
+    const activeVal = isActive !== undefined ? isActive : enabled;
+    const newEnabled = activeVal !== undefined ? (activeVal ? 1 : 0) : ep.enabled;
+    const newMethod = httpMethod !== undefined ? httpMethod.toUpperCase() : (ep.http_method || 'GET');
+    const newExpected = expectedStatusCode !== undefined ? (expectedStatusCode ? Number(expectedStatusCode) : null) : ep.expected_status_code;
+    const newHeaders = headers !== undefined ? (typeof headers === 'object' ? JSON.stringify(headers) : headers) : ep.headers;
 
     await pool.query(
-      'UPDATE monitored_endpoints SET name = ?, url = ?, check_interval_seconds = ?, enabled = ? WHERE id = ?',
-      [newName, newUrl, newInterval, newEnabled, ep.id]
+      'UPDATE monitored_endpoints SET name = ?, url = ?, check_interval_seconds = ?, enabled = ?, http_method = ?, expected_status_code = ?, headers = ? WHERE id = ?',
+      [newName, newUrl, newInterval, newEnabled, newMethod, newExpected, newHeaders, ep.id]
     );
 
     res.json({
       id: ep.id,
       name: newName,
       url: newUrl,
-      enabled: Boolean(newEnabled),
+      httpMethod: newMethod,
       checkIntervalSeconds: newInterval,
+      expectedStatusCode: newExpected,
+      headers: newHeaders,
+      enabled: Boolean(newEnabled),
       createdAt: ep.created_at,
     });
   } catch (err) {
     res.status(400).json({ message: err.message || 'Failed to update endpoint.' });
+  }
+});
+
+// Toggle Endpoint Enabled/Active
+app.patch('/api/endpoints/:id/toggle', requireAuth, async (req, res) => {
+  try {
+    const ep = await getAccessibleEndpoint(req.params.id, req.user);
+    if (!ep) {
+      return res.status(404).json({ message: 'Endpoint not found or unauthorized.' });
+    }
+
+    const nextState = ep.enabled ? 0 : 1;
+    await pool.query('UPDATE monitored_endpoints SET enabled = ? WHERE id = ?', [nextState, ep.id]);
+
+    res.json({ id: ep.id, enabled: Boolean(nextState), message: `Monitoring ${nextState ? 'resumed' : 'paused'}.` });
+  } catch (err) {
+    res.status(500).json({ message: 'Failed to toggle endpoint status.' });
   }
 });
 
@@ -686,9 +719,62 @@ app.get('/api/endpoints/:id/history', requireAuth, async (req, res) => {
       [ep.id]
     );
 
-    res.json(history);
+    // Calculate latency metrics
+    const latencies = history.map(h => Number(h.responseTimeMs)).filter(t => !isNaN(t) && t > 0);
+    const minLatency = latencies.length > 0 ? Math.min(...latencies) : 0;
+    const maxLatency = latencies.length > 0 ? Math.max(...latencies) : 0;
+    const avgLatency = latencies.length > 0 ? Math.round(latencies.reduce((a, b) => a + b, 0) / latencies.length) : 0;
+    const upCount = history.filter(h => h.status === 'UP').length;
+    const uptimeRate = history.length > 0 ? Math.round((upCount / history.length) * 1000) / 10 : 100;
+
+    res.json({
+      history,
+      metrics: {
+        totalChecks: history.length,
+        uptimeRate,
+        minLatency,
+        maxLatency,
+        avgLatency,
+      }
+    });
   } catch (err) {
     res.status(500).json({ message: 'Failed to fetch telemetry history.' });
+  }
+});
+
+// Incidents list endpoint
+app.get('/api/incidents', requireAuth, async (req, res) => {
+  try {
+    const isManager = req.user.role === 'MANAGER';
+    let query = `
+      SELECT i.id, i.endpoint_id as endpointId, e.name as endpointName, e.url as endpointUrl,
+             i.status, i.error_message as errorMessage, i.opened_at as openedAt, i.resolved_at as resolvedAt
+      FROM incidents i
+      JOIN monitored_endpoints e ON i.endpoint_id = e.id
+      WHERE e.user_id = ?
+      ORDER BY i.opened_at DESC LIMIT 20
+    `;
+    let params = [req.user.id];
+
+    if (isManager) {
+      query = `
+        SELECT i.id, i.endpoint_id as endpointId, e.name as endpointName, e.url as endpointUrl,
+               i.status, i.error_message as errorMessage, i.opened_at as openedAt, i.resolved_at as resolvedAt,
+               u.developer_code as devCode, u.username as devUsername
+        FROM incidents i
+        JOIN monitored_endpoints e ON i.endpoint_id = e.id
+        JOIN users u ON e.user_id = u.id
+        WHERE e.user_id = ? OR u.manager_id = ?
+        ORDER BY i.opened_at DESC LIMIT 20
+      `;
+      params = [req.user.id, req.user.id];
+    }
+
+    const [incidents] = await pool.query(query, params);
+    res.json(incidents);
+  } catch (err) {
+    console.error('Incidents fetch error:', err);
+    res.status(500).json({ message: 'Failed to fetch incident reports.' });
   }
 });
 
