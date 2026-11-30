@@ -5,15 +5,20 @@ import StatusBadge from './StatusBadge.jsx';
 
 export default function DashboardSummary({ refreshKey }) {
   const [summary, setSummary] = useState(null);
+  const [incidents, setIncidents] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
   useEffect(() => {
     let isMounted = true;
-    api.get('/dashboard/summary')
-      .then((res) => {
+    Promise.all([
+      api.get('/dashboard/summary'),
+      api.get('/incidents')
+    ])
+      .then(([summaryRes, incidentsRes]) => {
         if (isMounted) {
-          setSummary(res.data);
+          setSummary(summaryRes.data);
+          setIncidents(incidentsRes.data || []);
           setError('');
         }
       })
@@ -81,6 +86,43 @@ export default function DashboardSummary({ refreshKey }) {
           <div className="stat-label">Avg Latency (24h)</div>
         </div>
       </div>
+
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '1.5rem', marginBottom: '0.75rem' }}>
+        <h3 style={{ margin: 0 }}>Active Incidents &amp; Outages</h3>
+        <span className="small-text" style={{ color: incidents.filter(i => i.status === 'OPEN').length > 0 ? '#b91c1c' : '#15803d', fontWeight: 600 }}>
+          {incidents.filter(i => i.status === 'OPEN').length} Open Incident(s)
+        </span>
+      </div>
+
+      {incidents.filter(i => i.status === 'OPEN').length === 0 ? (
+        <p className="muted" style={{ background: '#f0fdf4', padding: '0.6rem 0.8rem', borderRadius: '6px', border: '1px solid #bbf7d0', color: '#166534', margin: 0 }}>
+          ✓ All services running normally. No open outages.
+        </p>
+      ) : (
+        <table style={{ marginBottom: '1rem' }}>
+          <thead>
+            <tr>
+              <th>Opened At</th>
+              <th>Endpoint</th>
+              <th>Status</th>
+              <th>Incident Cause</th>
+            </tr>
+          </thead>
+          <tbody>
+            {incidents.filter(i => i.status === 'OPEN').map((inc) => (
+              <tr key={inc.id}>
+                <td>{new Date(inc.openedAt).toLocaleString()}</td>
+                <td>
+                  <Link to={`/endpoints/${inc.endpointId}`}><strong>{inc.endpointName}</strong></Link>
+                  <div className="url">{inc.endpointUrl}</div>
+                </td>
+                <td><span className="badge badge-down">CRITICAL OUTAGE</span></td>
+                <td className="error" style={{ maxWidth: '350px' }}>{inc.errorMessage || 'Connection failure'}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
 
       <h3 style={{ marginTop: '1.5rem', marginBottom: '0.75rem' }}>Recent Incident &amp; Failure Logs</h3>
       {summary.recentFailures.length === 0 ? (
