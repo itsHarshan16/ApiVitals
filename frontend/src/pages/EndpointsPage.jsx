@@ -3,6 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import api, { getErrorMessage } from '../api/client.js';
 import AddEndpointForm from '../components/AddEndpointForm.jsx';
 import DashboardSummary from '../components/DashboardSummary.jsx';
+import EditEndpointModal from '../components/EditEndpointModal.jsx';
 import StatusBadge from '../components/StatusBadge.jsx';
 
 export default function EndpointsPage() {
@@ -12,6 +13,14 @@ export default function EndpointsPage() {
   const [error, setError] = useState('');
   const [busyId, setBusyId] = useState(null);
   const [refreshKey, setRefreshKey] = useState(0);
+
+  // Search & Filter state
+  const [searchTerm, setSearchTerm] = useState('');
+  const [statusFilter, setStatusFilter] = useState('ALL');
+  const [autoRefresh, setAutoRefresh] = useState(true);
+
+  // Edit Modal state
+  const [editingEndpoint, setEditingEndpoint] = useState(null);
 
   // Manager Team & Approvals State
   const [approvedDevs, setApprovedDevs] = useState([]);
@@ -56,14 +65,53 @@ export default function EndpointsPage() {
     }
   };
 
+  const filteredEndpoints = endpoints.filter((ep) => {
+    const q = searchTerm.toLowerCase().trim();
+    const matchesSearch = !q || ep.name.toLowerCase().includes(q) || ep.url.toLowerCase().includes(q);
+    if (!matchesSearch) return false;
+
+    if (statusFilter === 'UP') return ep.lastResult?.status === 'UP';
+    if (statusFilter === 'FAIL') return ep.lastResult && ep.lastResult.status !== 'UP';
+    if (statusFilter === 'PAUSED') return !ep.enabled;
+    return true;
+  });
+
   useEffect(() => {
     loadEndpoints();
     loadTeamData();
   }, [refreshKey]);
 
+  // Auto-refresh interval (every 15 seconds)
+  useEffect(() => {
+    if (!autoRefresh) return;
+    const timer = setInterval(() => {
+      loadEndpoints();
+      triggerDashboardRefresh();
+    }, 15000);
+    return () => clearInterval(timer);
+  }, [autoRefresh]);
+
   const handleLogout = () => {
     localStorage.clear();
     navigate('/login');
+  };
+
+  const handleToggleEndpoint = async (endpoint) => {
+    setError('');
+    setBusyId(endpoint.id);
+    try {
+      const res = await api.patch(`/endpoints/${endpoint.id}/toggle`);
+      setEndpoints((prev) =>
+        prev.map((ep) =>
+          ep.id === endpoint.id ? { ...ep, enabled: res.data.enabled } : ep
+        )
+      );
+      triggerDashboardRefresh();
+    } catch (err) {
+      setError(getErrorMessage(err));
+    } finally {
+      setBusyId(null);
+    }
   };
 
   const handleCheckNow = async (endpoint) => {
@@ -422,22 +470,60 @@ export default function EndpointsPage() {
 
       {/* Monitored Endpoints Table */}
       <section className="card">
-        <h2>
-          {isManager ? `Team Monitored Endpoints (${endpoints.length})` : `My Monitored Endpoints (${endpoints.length})`}
-        </h2>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '1rem', marginBottom: '1rem' }}>
+          <h2 style={{ margin: 0 }}>
+            {isManager ? `Team Monitored Endpoints (${filteredEndpoints.length})` : `My Monitored Endpoints (${filteredEndpoints.length})`}
+          </h2>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
+            <input
+              type="text"
+              placeholder="Search by name or URL..."
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+              style={{ padding: '0.35rem 0.65rem', fontSize: '0.85rem', width: '210px' }}
+            />
+
+            <select
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+              style={{ padding: '0.35rem 0.65rem', fontSize: '0.85rem' }}
+            >
+              <option value="ALL">All Status</option>
+              <option value="UP">UP Only</option>
+              <option value="FAIL">Issues/Failures</option>
+              <option value="PAUSED">Paused</option>
+            </select>
+
+            <button
+              type="button"
+              className="small secondary"
+              onClick={() => setAutoRefresh(!autoRefresh)}
+              style={{
+                background: autoRefresh ? '#ecfdf5' : '#f3f4f6',
+                color: autoRefresh ? '#047857' : '#6b7280',
+                borderColor: autoRefresh ? '#a7f3d0' : '#d1d5db',
+                fontWeight: 600,
+              }}
+            >
+              {autoRefresh ? '● Live (15s)' : '○ Paused'}
+            </button>
+          </div>
+        </div>
 
         {loading && <p className="muted">Loading monitored endpoints...</p>}
 
-        {!loading && endpoints.length === 0 && (
-          <p className="muted">No endpoints registered yet. Use the form above to add an API to monitor.</p>
+        {!loading && filteredEndpoints.length === 0 && (
+          <p className="muted">No matching monitored endpoints found.</p>
         )}
 
-        {!loading && endpoints.length > 0 && (
+        {!loading && filteredEndpoints.length > 0 && (
           <table>
             <thead>
               <tr>
                 <th>Endpoint Name</th>
                 <th>Target URL</th>
+                <th>Method</th>
                 {isManager && <th>Owner (Dev ID)</th>}
                 <th>Cadence</th>
                 <th>Monitoring</th>
@@ -446,7 +532,7 @@ export default function EndpointsPage() {
               </tr>
             </thead>
             <tbody>
-              {endpoints.map((ep) => {
+              {filteredEndpoints.map((ep) => {
                 const isBusy = busyId === ep.id;
                 const result = ep.lastResult;
                 const ownerCode = ep.owner?.developerCode || (ep.owner?.isSelf ? 'You (Manager)' : ep.owner?.email);
@@ -458,6 +544,11 @@ export default function EndpointsPage() {
                       </Link>
                     </td>
                     <td className="url">{ep.url}</td>
+                    <td>
+                      <code style={{ background: '#f1f5f9', padding: '0.15rem 0.4rem', borderRadius: '4px', fontSize: '0.75rem', fontWeight: 700 }}>
+                        {ep.httpMethod || 'GET'}
+                      </code>
+                    </td>
 
                     {isManager && (
                       <td>
@@ -469,7 +560,7 @@ export default function EndpointsPage() {
 
                     <td>{ep.checkIntervalSeconds}s</td>
                     <td>
-                      <span className="badge badge-neutral">
+                      <span className={`badge ${ep.enabled ? 'badge-neutral' : 'badge-blocked'}`}>
                         {ep.enabled ? 'Enabled' : 'Paused'}
                       </span>
                     </td>
@@ -487,6 +578,21 @@ export default function EndpointsPage() {
                     </td>
                     <td style={{ textAlign: 'right' }}>
                       <div className="actions" style={{ justifyContent: 'flex-end' }}>
+                        <button
+                          className="small secondary"
+                          disabled={isBusy}
+                          onClick={() => handleToggleEndpoint(ep)}
+                          title={ep.enabled ? 'Pause automated monitoring' : 'Resume monitoring'}
+                        >
+                          {ep.enabled ? 'Pause' : 'Resume'}
+                        </button>
+                        <button
+                          className="small secondary"
+                          disabled={isBusy}
+                          onClick={() => setEditingEndpoint(ep)}
+                        >
+                          Edit
+                        </button>
                         <button
                           className="small"
                           disabled={isBusy}
@@ -510,6 +616,19 @@ export default function EndpointsPage() {
           </table>
         )}
       </section>
+
+      {/* Edit Endpoint Modal */}
+      {editingEndpoint && (
+        <EditEndpointModal
+          endpoint={editingEndpoint}
+          onClose={() => setEditingEndpoint(null)}
+          onSave={() => {
+            setEditingEndpoint(null);
+            loadEndpoints();
+            triggerDashboardRefresh();
+          }}
+        />
+      )}
     </div>
   );
 }
