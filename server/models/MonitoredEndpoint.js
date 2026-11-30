@@ -75,6 +75,12 @@ module.exports = (sequelize) => {
         max: { args: [599], msg: 'Status code must be ≤ 599' },
       },
     },
+    headers: {
+      type: DataTypes.TEXT,
+      allowNull: true,
+      defaultValue: null,
+      field: 'headers',
+    },
     isActive: {
       type: DataTypes.BOOLEAN,
       allowNull: false,

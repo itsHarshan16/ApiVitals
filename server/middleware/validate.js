@@ -71,6 +71,10 @@ export const validators = {
     body('expectedStatusCode').optional({ nullable: true })
       .isInt({ min: 100, max: 599 })
       .withMessage('Expected status code must be 100–599'),
+
+    body('headers').optional({ nullable: true })
+      .isString()
+      .withMessage('Headers must be a string format'),
   ],
 
   /** PUT /api/endpoints/:id */
