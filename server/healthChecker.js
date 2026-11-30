@@ -3,7 +3,8 @@ import { validateUrlSafety } from './urlSafetyValidator.js';
 
 /**
  * Executes a single health check probe against an endpoint.
- * Persists the result into monitoring_results and returns the saved record.
+ * Supports configurable HTTP methods, custom request headers, expected status codes,
+ * and tracks incidents when endpoints go DOWN or recover back UP.
  */
 export async function executeHealthCheck(endpoint) {
   const startTime = performance.now();
@@ -11,6 +12,35 @@ export async function executeHealthCheck(endpoint) {
   let httpStatusCode = null;
   let responseTimeMs = null;
   let errorMessage = null;
+
+  const method = (endpoint.http_method || endpoint.httpMethod || 'GET').toUpperCase();
+  const expectedStatus = endpoint.expected_status_code || endpoint.expectedStatusCode || null;
+
+  // Parse custom headers if configured
+  const requestHeaders = {
+    'User-Agent': 'APIVitals-Monitor/1.0',
+    'Accept': '*/*',
+  };
+
+  if (endpoint.headers) {
+    try {
+      const parsed = typeof endpoint.headers === 'string' ? JSON.parse(endpoint.headers) : endpoint.headers;
+      if (parsed && typeof parsed === 'object') {
+        Object.assign(requestHeaders, parsed);
+      }
+    } catch (_) {
+      // If plain text key:value format
+      const lines = endpoint.headers.split('\n');
+      for (const line of lines) {
+        const idx = line.indexOf(':');
+        if (idx > 0) {
+          const k = line.substring(0, idx).trim();
+          const v = line.substring(idx + 1).trim();
+          if (k) requestHeaders[k] = v;
+        }
+      }
+    }
+  }
 
   try {
     // Edge case 1: SSRF Validation
@@ -21,11 +51,8 @@ export async function executeHealthCheck(endpoint) {
     const timeoutId = setTimeout(() => controller.abort(), 5000);
 
     const response = await fetch(endpoint.url, {
-      method: 'GET',
-      headers: {
-        'User-Agent': 'APIVitals-Monitor/1.0',
-        'Accept': '*/*',
-      },
+      method: method,
+      headers: requestHeaders,
       redirect: 'manual', // Edge case 3: Prevent silent unsafe open redirect following
       signal: controller.signal,
     });
@@ -35,11 +62,21 @@ export async function executeHealthCheck(endpoint) {
     responseTimeMs = duration;
     httpStatusCode = response.status;
 
-    if (response.status >= 200 && response.status < 400) {
-      status = 'UP';
+    // Status evaluation based on expected status code or standard 2xx/3xx
+    if (expectedStatus) {
+      if (response.status === Number(expectedStatus)) {
+        status = 'UP';
+      } else {
+        status = 'HTTP_ERROR';
+        errorMessage = `Expected HTTP ${expectedStatus} but received ${response.status} ${response.statusText || ''}`.trim();
+      }
     } else {
-      status = 'HTTP_ERROR';
-      errorMessage = `Server responded with HTTP status ${response.status} ${response.statusText || ''}`.trim();
+      if (response.status >= 200 && response.status < 400) {
+        status = 'UP';
+      } else {
+        status = 'HTTP_ERROR';
+        errorMessage = `Server responded with HTTP status ${response.status} ${response.statusText || ''}`.trim();
+      }
     }
   } catch (err) {
     const duration = Math.round(performance.now() - startTime);
@@ -57,13 +94,34 @@ export async function executeHealthCheck(endpoint) {
     }
   }
 
-  // Persist probe execution into MySQL monitoring_results
+  // Persist probe execution into MySQL monitoring_results and manage Incidents
   try {
     const [insertResult] = await pool.query(
       `INSERT INTO monitoring_results (endpoint_id, status, http_status_code, response_time_ms, error_message, checked_at)
        VALUES (?, ?, ?, ?, ?, NOW())`,
       [endpoint.id, status, httpStatusCode, responseTimeMs, errorMessage ? errorMessage.substring(0, 500) : null]
     );
+
+    // Incident lifecycle management:
+    // If check failed (status != 'UP'), check if an OPEN incident already exists. If not, open one.
+    if (status !== 'UP') {
+      const [openIncidents] = await pool.query(
+        `SELECT id FROM incidents WHERE endpoint_id = ? AND status = 'OPEN' LIMIT 1`,
+        [endpoint.id]
+      );
+      if (openIncidents.length === 0) {
+        await pool.query(
+          `INSERT INTO incidents (endpoint_id, status, error_message, opened_at) VALUES (?, 'OPEN', ?, NOW())`,
+          [endpoint.id, errorMessage ? errorMessage.substring(0, 500) : `Check failed with status ${status}`]
+        );
+      }
+    } else {
+      // If check succeeded (status == 'UP'), resolve any active OPEN incidents
+      await pool.query(
+        `UPDATE incidents SET status = 'RESOLVED', resolved_at = NOW() WHERE endpoint_id = ? AND status = 'OPEN'`,
+        [endpoint.id]
+      );
+    }
 
     return {
       id: insertResult.insertId,
