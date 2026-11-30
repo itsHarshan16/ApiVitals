@@ -91,14 +91,22 @@ export async function initDb() {
         user_id BIGINT NOT NULL,
         name VARCHAR(100) NOT NULL,
         url VARCHAR(2048) NOT NULL,
-        enabled BOOLEAN NOT NULL DEFAULT TRUE,
+        http_method ENUM('GET','POST','PUT','DELETE','PATCH','HEAD','OPTIONS') NOT NULL DEFAULT 'GET',
         check_interval_seconds INT NOT NULL DEFAULT 300,
+        expected_status_code INT NULL,
+        headers TEXT NULL,
+        enabled BOOLEAN NOT NULL DEFAULT TRUE,
         created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
         updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
         CONSTRAINT fk_endpoints_user FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE,
         INDEX idx_endpoints_user_created (user_id, created_at DESC)
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
     `);
+
+    // Ensure columns exist on existing databases
+    await addColumnIfMissing(connection, 'monitored_endpoints', 'http_method', "ENUM('GET','POST','PUT','DELETE','PATCH','HEAD','OPTIONS') NOT NULL DEFAULT 'GET' AFTER url");
+    await addColumnIfMissing(connection, 'monitored_endpoints', 'expected_status_code', 'INT NULL AFTER check_interval_seconds');
+    await addColumnIfMissing(connection, 'monitored_endpoints', 'headers', 'TEXT NULL AFTER expected_status_code');
 
     // 3. Monitoring Results table
     await connection.query(`
@@ -113,6 +121,21 @@ export async function initDb() {
         CONSTRAINT fk_results_endpoint FOREIGN KEY (endpoint_id) REFERENCES monitored_endpoints (id) ON DELETE CASCADE,
         INDEX idx_result_endpoint_time (endpoint_id, checked_at DESC),
         INDEX idx_results_checked_at (checked_at)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+    `);
+
+    // 4. Incidents table for tracking downtime events
+    await connection.query(`
+      CREATE TABLE IF NOT EXISTS incidents (
+        id BIGINT AUTO_INCREMENT PRIMARY KEY,
+        endpoint_id BIGINT NOT NULL,
+        status ENUM('OPEN', 'RESOLVED') NOT NULL DEFAULT 'OPEN',
+        error_message VARCHAR(500) NULL,
+        opened_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        resolved_at TIMESTAMP NULL,
+        CONSTRAINT fk_incidents_endpoint FOREIGN KEY (endpoint_id) REFERENCES monitored_endpoints (id) ON DELETE CASCADE,
+        INDEX idx_incidents_endpoint (endpoint_id, status),
+        INDEX idx_incidents_opened (opened_at DESC)
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
     `);
 
