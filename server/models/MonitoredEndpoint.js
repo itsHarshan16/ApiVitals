@@ -81,6 +81,18 @@ module.exports = (sequelize) => {
       defaultValue: null,
       field: 'headers',
     },
+    webhookUrl: {
+      type: DataTypes.STRING(500),
+      allowNull: false,
+      defaultValue: '',
+      field: 'webhook_url',
+    },
+    alertEmail: {
+      type: DataTypes.STRING(255),
+      allowNull: false,
+      defaultValue: '',
+      field: 'alert_email',
+    },
     isActive: {
       type: DataTypes.BOOLEAN,
       allowNull: false,

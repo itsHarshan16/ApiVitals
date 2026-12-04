@@ -75,6 +75,15 @@ export const validators = {
     body('headers').optional({ nullable: true })
       .isString()
       .withMessage('Headers must be a string format'),
+
+    body('webhookUrl').optional({ values: 'falsy' }).trim()
+      .isURL({ require_protocol: true, protocols: ['http', 'https'] })
+      .withMessage('Webhook URL must start with http:// or https://')
+      .isLength({ max: 500 }).withMessage('Webhook URL must not exceed 500 characters'),
+
+    body('alertEmail').optional({ values: 'falsy' }).trim()
+      .isEmail().withMessage('Alert email must be a valid email address')
+      .isLength({ max: 255 }).withMessage('Alert email must not exceed 255 characters'),
   ],
 
   /** PUT /api/endpoints/:id */
@@ -93,6 +102,17 @@ export const validators = {
     body('expectedStatusCode').optional({ nullable: true })
       .isInt({ min: 100, max: 599 })
       .withMessage('Expected status code must be 100–599'),
+    body('headers').optional({ nullable: true })
+      .isString()
+      .withMessage('Headers must be a string format'),
+    body('webhookUrl').optional({ values: 'falsy' }).trim()
+      .isURL({ require_protocol: true, protocols: ['http', 'https'] })
+      .withMessage('Webhook URL must start with http:// or https://')
+      .isLength({ max: 500 }).withMessage('Webhook URL must not exceed 500 characters'),
+    body('alertEmail').optional({ values: 'falsy' }).trim()
+      .isEmail().withMessage('Alert email must be a valid email address')
+      .isLength({ max: 255 }).withMessage('Alert email must not exceed 255 characters'),
+    body('enabled').optional().isBoolean().withMessage('enabled must be true or false'),
     body('isActive').optional().isBoolean().withMessage('isActive must be true or false'),
   ],
 
