@@ -9,6 +9,7 @@ import { pool, initDb } from './db.js';
 import { requireAuth, requireManager, generateToken } from './authMiddleware.js';
 import { validateUrlSafety } from './urlSafetyValidator.js';
 import { executeHealthCheck } from './healthChecker.js';
+import { notifyIncidentTransition } from './alertNotifier.js';
 
 // Middleware
 import { requestLogger } from './middleware/requestLogger.js';
@@ -508,6 +509,8 @@ app.get('/api/endpoints', requireAuth, async (req, res) => {
           checkIntervalSeconds: ep.check_interval_seconds,
           expectedStatusCode: ep.expected_status_code,
           headers: ep.headers,
+          webhookUrl: ep.webhook_url || '',
+          alertEmail: ep.alert_email || '',
           enabled: Boolean(ep.enabled),
           createdAt: ep.created_at,
           owner: {
@@ -538,7 +541,7 @@ app.get('/api/endpoints', requireAuth, async (req, res) => {
 // Create Endpoint
 app.post('/api/endpoints', requireAuth, validators.createEndpoint, handleValidation, async (req, res) => {
   try {
-    const { name, url, checkIntervalSeconds, httpMethod, expectedStatusCode, headers } = req.body;
+    const { name, url, checkIntervalSeconds, httpMethod, expectedStatusCode, headers, webhookUrl, alertEmail } = req.body;
     if (!name || !url) {
       return res.status(400).json({ message: 'Name and URL are required.' });
     }
@@ -546,14 +549,20 @@ app.post('/api/endpoints', requireAuth, validators.createEndpoint, handleValidat
     const cleanUrl = url.trim();
     await validateUrlSafety(cleanUrl);
 
+    const cleanWebhook = (webhookUrl || '').trim();
+    if (cleanWebhook) {
+      await validateUrlSafety(cleanWebhook);
+    }
+    const cleanAlertEmail = (alertEmail || '').trim().toLowerCase();
+
     const interval = Math.min(Math.max(Number(checkIntervalSeconds) || 300, 10), 86400);
     const method = (httpMethod || 'GET').toUpperCase();
     const expected = expectedStatusCode ? Number(expectedStatusCode) : null;
     const customHeaders = headers && typeof headers === 'object' ? JSON.stringify(headers) : (headers || null);
 
     const [result] = await pool.query(
-      'INSERT INTO monitored_endpoints (user_id, name, url, http_method, check_interval_seconds, expected_status_code, headers) VALUES (?, ?, ?, ?, ?, ?, ?)',
-      [req.user.id, name.trim(), cleanUrl, method, interval, expected, customHeaders]
+      'INSERT INTO monitored_endpoints (user_id, name, url, http_method, check_interval_seconds, expected_status_code, headers, webhook_url, alert_email) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      [req.user.id, name.trim(), cleanUrl, method, interval, expected, customHeaders, cleanWebhook, cleanAlertEmail]
     );
 
     res.status(200).json({
@@ -564,6 +573,8 @@ app.post('/api/endpoints', requireAuth, validators.createEndpoint, handleValidat
       checkIntervalSeconds: interval,
       expectedStatusCode: expected,
       headers: customHeaders,
+      webhookUrl: cleanWebhook,
+      alertEmail: cleanAlertEmail,
       enabled: true,
       createdAt: new Date().toISOString(),
       owner: {
@@ -590,8 +601,13 @@ app.get('/api/endpoints/:id', requireAuth, async (req, res) => {
       id: ep.id,
       name: ep.name,
       url: ep.url,
+      httpMethod: ep.http_method || 'GET',
       enabled: Boolean(ep.enabled),
       checkIntervalSeconds: ep.check_interval_seconds,
+      expectedStatusCode: ep.expected_status_code,
+      headers: ep.headers,
+      webhookUrl: ep.webhook_url || '',
+      alertEmail: ep.alert_email || '',
       createdAt: ep.created_at,
       owner: {
         email: ep.owner_email,
@@ -613,12 +629,18 @@ app.put('/api/endpoints/:id', requireAuth, validators.updateEndpoint, handleVali
       return res.status(404).json({ message: 'Endpoint not found or unauthorized.' });
     }
 
-    const { name, url, checkIntervalSeconds, enabled, isActive, httpMethod, expectedStatusCode, headers } = req.body;
+    const { name, url, checkIntervalSeconds, enabled, isActive, httpMethod, expectedStatusCode, headers, webhookUrl, alertEmail } = req.body;
     const newName = name !== undefined ? name.trim() : ep.name;
     const newUrl = url !== undefined ? url.trim() : ep.url;
     if (url !== undefined) {
       await validateUrlSafety(newUrl);
     }
+    const newWebhook = webhookUrl !== undefined ? (webhookUrl || '').trim() : (ep.webhook_url || '');
+    if (webhookUrl !== undefined && newWebhook) {
+      await validateUrlSafety(newWebhook);
+    }
+    const newAlertEmail = alertEmail !== undefined ? (alertEmail || '').trim().toLowerCase() : (ep.alert_email || '');
+
     const newInterval = checkIntervalSeconds !== undefined ? Number(checkIntervalSeconds) : ep.check_interval_seconds;
     const activeVal = isActive !== undefined ? isActive : enabled;
     const newEnabled = activeVal !== undefined ? (activeVal ? 1 : 0) : ep.enabled;
@@ -627,8 +649,8 @@ app.put('/api/endpoints/:id', requireAuth, validators.updateEndpoint, handleVali
     const newHeaders = headers !== undefined ? (typeof headers === 'object' ? JSON.stringify(headers) : headers) : ep.headers;
 
     await pool.query(
-      'UPDATE monitored_endpoints SET name = ?, url = ?, check_interval_seconds = ?, enabled = ?, http_method = ?, expected_status_code = ?, headers = ? WHERE id = ?',
-      [newName, newUrl, newInterval, newEnabled, newMethod, newExpected, newHeaders, ep.id]
+      'UPDATE monitored_endpoints SET name = ?, url = ?, check_interval_seconds = ?, enabled = ?, http_method = ?, expected_status_code = ?, headers = ?, webhook_url = ?, alert_email = ? WHERE id = ?',
+      [newName, newUrl, newInterval, newEnabled, newMethod, newExpected, newHeaders, newWebhook, newAlertEmail, ep.id]
     );
 
     res.json({
@@ -639,6 +661,8 @@ app.put('/api/endpoints/:id', requireAuth, validators.updateEndpoint, handleVali
       checkIntervalSeconds: newInterval,
       expectedStatusCode: newExpected,
       headers: newHeaders,
+      webhookUrl: newWebhook,
+      alertEmail: newAlertEmail,
       enabled: Boolean(newEnabled),
       createdAt: ep.created_at,
     });
@@ -775,6 +799,86 @@ app.get('/api/incidents', requireAuth, async (req, res) => {
   } catch (err) {
     console.error('Incidents fetch error:', err);
     res.status(500).json({ message: 'Failed to fetch incident reports.' });
+  }
+});
+
+// Send Test Alert (Webhook / Email) for an Endpoint
+app.post('/api/endpoints/:id/test-alert', requireAuth, async (req, res) => {
+  try {
+    const ep = await getAccessibleEndpoint(req.params.id, req.user);
+    if (!ep) {
+      return res.status(404).json({ message: 'Endpoint not found or unauthorized.' });
+    }
+
+    const targetWebhook = req.body?.webhookUrl !== undefined
+      ? String(req.body.webhookUrl || '').trim()
+      : (ep.webhook_url || '').trim();
+    const targetEmail = req.body?.alertEmail !== undefined
+      ? String(req.body.alertEmail || '').trim().toLowerCase()
+      : (ep.alert_email || '').trim();
+
+    if (!targetWebhook && !targetEmail) {
+      return res.status(400).json({ message: 'Enter a webhook URL or alert email address first.' });
+    }
+
+    if (targetWebhook) {
+      await validateUrlSafety(targetWebhook);
+    }
+
+    const results = await notifyIncidentTransition(
+      { ...ep, webhook_url: targetWebhook, alert_email: targetEmail },
+      'TEST',
+      null,
+      null
+    );
+
+    res.json({
+      message: 'Test alert processed.',
+      results,
+    });
+  } catch (err) {
+    res.status(400).json({ message: err.message || 'Failed to send test alert.' });
+  }
+});
+
+// Recent Alert Delivery Logs
+app.get('/api/alerts', requireAuth, async (req, res) => {
+  try {
+    const isManager = req.user.role === 'MANAGER';
+    let query = `
+      SELECT a.id, a.incident_id AS incidentId, a.endpoint_id AS endpointId,
+             e.name AS endpointName, e.url AS endpointUrl,
+             a.channel, a.recipient, a.event_type AS eventType,
+             a.delivered, a.response_status AS responseStatus,
+             a.details, a.sent_at AS sentAt
+      FROM alert_logs a
+      JOIN monitored_endpoints e ON a.endpoint_id = e.id
+      WHERE e.user_id = ?
+      ORDER BY a.sent_at DESC LIMIT 25
+    `;
+    let params = [req.user.id];
+
+    if (isManager) {
+      query = `
+        SELECT a.id, a.incident_id AS incidentId, a.endpoint_id AS endpointId,
+               e.name AS endpointName, e.url AS endpointUrl,
+               a.channel, a.recipient, a.event_type AS eventType,
+               a.delivered, a.response_status AS responseStatus,
+               a.details, a.sent_at AS sentAt
+        FROM alert_logs a
+        JOIN monitored_endpoints e ON a.endpoint_id = e.id
+        JOIN users u ON e.user_id = u.id
+        WHERE e.user_id = ? OR u.manager_id = ?
+        ORDER BY a.sent_at DESC LIMIT 25
+      `;
+      params = [req.user.id, req.user.id];
+    }
+
+    const [alerts] = await pool.query(query, params);
+    res.json(alerts.map(a => ({ ...a, delivered: Boolean(a.delivered) })));
+  } catch (err) {
+    console.error('Fetch alert logs error:', err);
+    res.status(500).json({ message: 'Failed to retrieve alert notification logs.' });
   }
 });
 
