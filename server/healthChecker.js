@@ -1,5 +1,6 @@
 import { pool } from './db.js';
 import { validateUrlSafety } from './urlSafetyValidator.js';
+import { notifyIncidentTransition } from './alertNotifier.js';
 
 /**
  * Executes a single health check probe against an endpoint.
@@ -102,25 +103,34 @@ export async function executeHealthCheck(endpoint) {
       [endpoint.id, status, httpStatusCode, responseTimeMs, errorMessage ? errorMessage.substring(0, 500) : null]
     );
 
-    // Incident lifecycle management:
-    // If check failed (status != 'UP'), check if an OPEN incident already exists. If not, open one.
+    // Incident lifecycle management & alert dispatch:
+    // If check failed (status != 'UP'), open an incident if none is open and notify.
     if (status !== 'UP') {
       const [openIncidents] = await pool.query(
         `SELECT id FROM incidents WHERE endpoint_id = ? AND status = 'OPEN' LIMIT 1`,
         [endpoint.id]
       );
       if (openIncidents.length === 0) {
-        await pool.query(
+        const incidentReason = errorMessage ? errorMessage.substring(0, 500) : `Check failed with status ${status}`;
+        const [incResult] = await pool.query(
           `INSERT INTO incidents (endpoint_id, status, error_message, opened_at) VALUES (?, 'OPEN', ?, NOW())`,
-          [endpoint.id, errorMessage ? errorMessage.substring(0, 500) : `Check failed with status ${status}`]
+          [endpoint.id, incidentReason]
         );
+        await notifyIncidentTransition(endpoint, 'OPEN', incResult.insertId, incidentReason);
       }
     } else {
-      // If check succeeded (status == 'UP'), resolve any active OPEN incidents
-      await pool.query(
-        `UPDATE incidents SET status = 'RESOLVED', resolved_at = NOW() WHERE endpoint_id = ? AND status = 'OPEN'`,
+      // If check succeeded (status == 'UP'), resolve any active OPEN incidents and notify recovery
+      const [openIncidents] = await pool.query(
+        `SELECT id FROM incidents WHERE endpoint_id = ? AND status = 'OPEN' ORDER BY opened_at DESC`,
         [endpoint.id]
       );
+      if (openIncidents.length > 0) {
+        await pool.query(
+          `UPDATE incidents SET status = 'RESOLVED', resolved_at = NOW() WHERE endpoint_id = ? AND status = 'OPEN'`,
+          [endpoint.id]
+        );
+        await notifyIncidentTransition(endpoint, 'RESOLVED', openIncidents[0].id, null);
+      }
     }
 
     return {
