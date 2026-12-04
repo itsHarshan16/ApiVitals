@@ -9,9 +9,11 @@ export const deleteEndpoint = (id) => api.delete(`/endpoints/${id}`);
 export const toggleEndpoint = (id) => api.patch(`/endpoints/${id}/toggle`);
 export const triggerCheck = (id) => api.post(`/endpoints/${id}/check`);
 
-// History & Incidents
+// History, Incidents & Alerts
 export const getEndpointHistory = (id) => api.get(`/endpoints/${id}/history`);
 export const getIncidents = () => api.get('/incidents');
+export const getAlerts = () => api.get('/alerts');
+export const testEndpointAlert = (id, payload = {}) => api.post(`/endpoints/${id}/test-alert`, payload);
 export const getDashboardSummary = () => api.get('/dashboard/summary');
 
 // Team Management (Manager only)

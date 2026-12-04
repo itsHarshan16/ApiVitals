@@ -527,6 +527,7 @@ export default function EndpointsPage() {
                 {isManager && <th>Owner (Dev ID)</th>}
                 <th>Cadence</th>
                 <th>Monitoring</th>
+                <th>Alerts</th>
                 <th>Last Probe Status</th>
                 <th style={{ textAlign: 'right' }}>Actions</th>
               </tr>
@@ -563,6 +564,16 @@ export default function EndpointsPage() {
                       <span className={`badge ${ep.enabled ? 'badge-neutral' : 'badge-blocked'}`}>
                         {ep.enabled ? 'Enabled' : 'Paused'}
                       </span>
+                    </td>
+                    <td>
+                      {(ep.webhookUrl || ep.alertEmail) ? (
+                        <div style={{ display: 'flex', gap: '0.25rem', flexWrap: 'wrap' }}>
+                          {ep.webhookUrl && <span className="badge" style={{ background: '#eff6ff', color: '#1d4ed8' }}>Webhook</span>}
+                          {ep.alertEmail && <span className="badge" style={{ background: '#f5f3ff', color: '#6d28d9' }}>Email</span>}
+                        </div>
+                      ) : (
+                        <span className="muted">—</span>
+                      )}
                     </td>
                     <td>
                       {result ? (
