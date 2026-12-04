@@ -6,6 +6,7 @@ import StatusBadge from './StatusBadge.jsx';
 export default function DashboardSummary({ refreshKey }) {
   const [summary, setSummary] = useState(null);
   const [incidents, setIncidents] = useState([]);
+  const [alerts, setAlerts] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
@@ -13,12 +14,14 @@ export default function DashboardSummary({ refreshKey }) {
     let isMounted = true;
     Promise.all([
       api.get('/dashboard/summary'),
-      api.get('/incidents')
+      api.get('/incidents'),
+      api.get('/alerts').catch(() => ({ data: [] })),
     ])
-      .then(([summaryRes, incidentsRes]) => {
+      .then(([summaryRes, incidentsRes, alertsRes]) => {
         if (isMounted) {
           setSummary(summaryRes.data);
           setIncidents(incidentsRes.data || []);
+          setAlerts(alertsRes.data || []);
           setError('');
         }
       })
@@ -146,6 +149,48 @@ export default function DashboardSummary({ refreshKey }) {
                 </td>
                 <td><StatusBadge status={failure.status} /></td>
                 <td className="muted" style={{ maxWidth: '350px' }}>{failure.errorMessage || '—'}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+
+      <h3 style={{ marginTop: '1.5rem', marginBottom: '0.75rem' }}>Recent Alert Notifications</h3>
+      {alerts.length === 0 ? (
+        <p className="muted">No webhook or email alerts dispatched yet. Configure alert targets on an endpoint to receive notifications.</p>
+      ) : (
+        <table>
+          <thead>
+            <tr>
+              <th>Sent At</th>
+              <th>Endpoint</th>
+              <th>Channel</th>
+              <th>Event</th>
+              <th>Delivery</th>
+              <th>Details</th>
+            </tr>
+          </thead>
+          <tbody>
+            {alerts.slice(0, 10).map((alert) => (
+              <tr key={alert.id}>
+                <td>{new Date(alert.sentAt).toLocaleString()}</td>
+                <td>
+                  <Link to={`/endpoints/${alert.endpointId}`}>{alert.endpointName}</Link>
+                </td>
+                <td>
+                  <span className="badge badge-neutral">{alert.channel}</span>
+                </td>
+                <td>
+                  <span className={`badge ${alert.eventType === 'OPEN' ? 'badge-down' : alert.eventType === 'RESOLVED' ? 'badge-up' : 'badge-neutral'}`}>
+                    {alert.eventType}
+                  </span>
+                </td>
+                <td>
+                  <span className={`badge ${alert.delivered ? 'badge-up' : 'badge-blocked'}`}>
+                    {alert.delivered ? 'Delivered' : 'Failed / Skipped'}
+                  </span>
+                </td>
+                <td className="muted" style={{ maxWidth: '320px' }}>{alert.details || '—'}</td>
               </tr>
             ))}
           </tbody>

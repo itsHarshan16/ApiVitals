@@ -95,6 +95,8 @@ export async function initDb() {
         check_interval_seconds INT NOT NULL DEFAULT 300,
         expected_status_code INT NULL,
         headers TEXT NULL,
+        webhook_url VARCHAR(500) NOT NULL DEFAULT '',
+        alert_email VARCHAR(255) NOT NULL DEFAULT '',
         enabled BOOLEAN NOT NULL DEFAULT TRUE,
         created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
         updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
@@ -107,6 +109,8 @@ export async function initDb() {
     await addColumnIfMissing(connection, 'monitored_endpoints', 'http_method', "ENUM('GET','POST','PUT','DELETE','PATCH','HEAD','OPTIONS') NOT NULL DEFAULT 'GET' AFTER url");
     await addColumnIfMissing(connection, 'monitored_endpoints', 'expected_status_code', 'INT NULL AFTER check_interval_seconds');
     await addColumnIfMissing(connection, 'monitored_endpoints', 'headers', 'TEXT NULL AFTER expected_status_code');
+    await addColumnIfMissing(connection, 'monitored_endpoints', 'webhook_url', "VARCHAR(500) NOT NULL DEFAULT '' AFTER headers");
+    await addColumnIfMissing(connection, 'monitored_endpoints', 'alert_email', "VARCHAR(255) NOT NULL DEFAULT '' AFTER webhook_url");
 
     // 3. Monitoring Results table
     await connection.query(`
@@ -139,11 +143,31 @@ export async function initDb() {
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
     `);
 
+    // 5. Alert delivery logs table for webhook and email notifications
+    await connection.query(`
+      CREATE TABLE IF NOT EXISTS alert_logs (
+        id BIGINT AUTO_INCREMENT PRIMARY KEY,
+        incident_id BIGINT NULL,
+        endpoint_id BIGINT NOT NULL,
+        channel ENUM('WEBHOOK', 'EMAIL') NOT NULL,
+        recipient VARCHAR(500) NOT NULL DEFAULT '',
+        event_type ENUM('OPEN', 'RESOLVED', 'TEST') NOT NULL,
+        delivered BOOLEAN NOT NULL DEFAULT FALSE,
+        response_status INT NOT NULL DEFAULT 0,
+        details VARCHAR(500) NOT NULL DEFAULT '',
+        sent_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        CONSTRAINT fk_alerts_incident FOREIGN KEY (incident_id) REFERENCES incidents (id) ON DELETE SET NULL,
+        CONSTRAINT fk_alerts_endpoint FOREIGN KEY (endpoint_id) REFERENCES monitored_endpoints (id) ON DELETE CASCADE,
+        INDEX idx_alerts_endpoint_sent (endpoint_id, sent_at DESC),
+        INDEX idx_alerts_sent (sent_at DESC)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+    `);
+
     connection.release();
     console.log('[MySQL] Schema verification complete. Manager-Developer hierarchy with Approval Workflow ready.');
     return true;
   } catch (error) {
-    console.error('[MySQL] Initialization error:', error.message);
+    console.error('[MySQL] Initialization error:', error.message || error.code || String(error));
     return false;
   }
 }
