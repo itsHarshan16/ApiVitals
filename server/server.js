@@ -1046,6 +1046,7 @@ initDb().then(() => {
     console.log(` Architecture: Manager-Developer Hierarchy & Approval Flow`);
     console.log(` Background health check poller active (every 30s)`);
     console.log(`=======================================================`);
+    setTimeout(runScheduledChecks, 3000);
   });
 
   server.on('error', (err) => {

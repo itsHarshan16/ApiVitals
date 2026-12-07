@@ -16,32 +16,78 @@ function formatCheckDetails(alertData) {
     return parts.length > 0 ? `${base} (${parts.join(', ')})` : base;
   }
   if (eventType === 'TEST') {
-    return 'This is a test alert notification from APIVitals.';
+    return 'Automated Slack alerting is active for APIVitals.';
   }
   const recovery = 'Endpoint returned a healthy response and the incident is now resolved.';
   return parts.length > 0 ? `${recovery} (${parts.join(', ')})` : recovery;
 }
 
 /**
+ * Resolves all team members (including supervising manager) responsible for an endpoint.
+ */
+async function getTeamRecipients(userId) {
+  if (!userId) return [];
+  try {
+    const [owners] = await pool.query(
+      'SELECT id, username, email, role, developer_code, manager_id FROM users WHERE id = ?',
+      [userId]
+    );
+    if (owners.length === 0) return [];
+
+    const owner = owners[0];
+    const teamManagerId = owner.role === 'MANAGER' ? owner.id : owner.manager_id;
+
+    if (!teamManagerId) {
+      return [owner];
+    }
+
+    const [teamRows] = await pool.query(
+      `SELECT id, username, email, role, developer_code
+       FROM users
+       WHERE id = ? OR (manager_id = ? AND status = 'APPROVED')
+       ORDER BY FIELD(role, 'MANAGER', 'DEVELOPER'), username ASC`,
+      [teamManagerId, teamManagerId]
+    );
+    return teamRows;
+  } catch (err) {
+    console.error('[AlertNotifier] Failed to resolve team members:', err.message);
+    return [];
+  }
+}
+
+function formatTeamRoster(teamMembers, targetEmails) {
+  if (!teamMembers || teamMembers.length === 0) {
+    return targetEmails.length > 0 ? targetEmails.join(', ') : 'Default Alert Channel';
+  }
+  const roster = teamMembers
+    .map(m => `${m.username || m.email} (${m.role}${m.developer_code ? ` • ${m.developer_code}` : ''})`)
+    .join(', ');
+  if (targetEmails.length > 0) {
+    return `${roster} | Active Target: ${targetEmails.join(', ')}`;
+  }
+  return roster;
+}
+
+/**
  * Builds a webhook payload compatible with Slack, Discord, and generic JSON receivers.
  */
 function buildWebhookPayload(webhookUrl, alertData) {
-  const { eventType, incidentId, endpoint, errorMessage, timestamp, checkMeta = {} } = alertData;
+  const { eventType, incidentId, endpoint, errorMessage, timestamp, checkMeta = {}, teamSummary } = alertData;
   const isDown = eventType === 'OPEN';
   const isTest = eventType === 'TEST';
 
   const headline = isTest
-    ? `[TEST] APIVitals alert check for ${endpoint.name}`
+    ? `[TEST] APIVitals Slack Alert Check: ${endpoint.name}`
     : isDown
-      ? `[DOWN] Incident opened for ${endpoint.name}`
-      : `[RESOLVED] ${endpoint.name} has recovered`;
+      ? `[DOWN] API Failure Alert: ${endpoint.name}`
+      : `[RESOLVED] API Recovered: ${endpoint.name}`;
 
   const detailLine = formatCheckDetails(alertData);
   const lowerUrl = webhookUrl.toLowerCase();
 
   if (lowerUrl.includes('discord.com/api/webhooks') || lowerUrl.includes('discordapp.com/api/webhooks')) {
     return {
-      content: `**${headline}**\nURL: ${endpoint.url}\n${detailLine}`,
+      content: `**${headline}**\nURL: ${endpoint.url}\n${detailLine}\nTeam: ${teamSummary}`,
       embeds: [
         {
           title: headline,
@@ -50,6 +96,7 @@ function buildWebhookPayload(webhookUrl, alertData) {
             { name: 'Endpoint', value: endpoint.name, inline: true },
             { name: 'Event', value: eventType, inline: true },
             { name: 'Target URL', value: endpoint.url, inline: false },
+            { name: 'Team & Manager', value: teamSummary, inline: false },
             { name: 'Details', value: detailLine, inline: false },
           ],
           timestamp,
@@ -60,13 +107,14 @@ function buildWebhookPayload(webhookUrl, alertData) {
 
   if (lowerUrl.includes('hooks.slack.com')) {
     return {
-      text: `*${headline}*\n• *URL:* ${endpoint.url}\n• *Event:* ${eventType}\n• ${detailLine}`,
+      text: `*${headline}*\n• *URL:* ${endpoint.url}\n• *Event:* ${eventType}\n• *Team Scope:* ${teamSummary}\n• ${detailLine}`,
       attachments: [
         {
           color: isDown ? '#dc2626' : isTest ? '#2563eb' : '#16a34a',
           fields: [
             { title: 'Endpoint', value: endpoint.name, short: true },
             { title: 'HTTP Code', value: String(checkMeta.httpStatusCode || 'N/A'), short: true },
+            { title: 'Notified Team / Target', value: teamSummary, short: false },
             { title: 'Failure / Detail Log', value: detailLine, short: false },
           ],
           ts: Math.floor(Date.now() / 1000),
@@ -81,6 +129,7 @@ function buildWebhookPayload(webhookUrl, alertData) {
     endpointId: endpoint.id,
     endpointName: endpoint.name,
     endpointUrl: endpoint.url,
+    teamSummary,
     httpStatusCode: checkMeta.httpStatusCode || null,
     responseTimeMs: checkMeta.responseTimeMs ?? null,
     errorMessage: errorMessage || null,
@@ -157,7 +206,7 @@ export async function sendSlackDmByEmail(email, alertData) {
     };
   }
 
-  const { eventType, incidentId, endpoint, timestamp, checkMeta = {} } = alertData;
+  const { eventType, incidentId, endpoint, timestamp, checkMeta = {}, teamSummary } = alertData;
   const isDown = eventType === 'OPEN';
   const isTest = eventType === 'TEST';
   const detailLine = formatCheckDetails(alertData);
@@ -177,7 +226,6 @@ export async function sendSlackDmByEmail(email, alertData) {
       'Content-Type': 'application/json; charset=utf-8',
     };
 
-    // 1. Resolve Slack User ID from email
     const lookupRes = await fetch(
       `https://slack.com/api/users.lookupByEmail?email=${encodeURIComponent(email)}`,
       { headers: authHeaders, signal: controller.signal }
@@ -195,7 +243,6 @@ export async function sendSlackDmByEmail(email, alertData) {
       };
     }
 
-    // 2. Open DM channel with that Slack user
     const openRes = await fetch('https://slack.com/api/conversations.open', {
       method: 'POST',
       headers: authHeaders,
@@ -215,7 +262,6 @@ export async function sendSlackDmByEmail(email, alertData) {
       };
     }
 
-    // 3. Post the failure / recovery log message
     const slackText = [
       `*${headline}*`,
       `• *Endpoint:* ${endpoint.name}`,
@@ -223,6 +269,7 @@ export async function sendSlackDmByEmail(email, alertData) {
       `• *Event:* ${eventType}${incidentId ? ` (Incident #${incidentId})` : ''}`,
       checkMeta.httpStatusCode ? `• *HTTP Status:* ${checkMeta.httpStatusCode}` : null,
       checkMeta.responseTimeMs !== null && checkMeta.responseTimeMs !== undefined ? `• *Response Time:* ${checkMeta.responseTimeMs} ms` : null,
+      `• *Team Scope:* ${teamSummary}`,
       `• *Log:* ${detailLine}`,
       `• *Timestamp:* ${timestamp}`,
     ].filter(Boolean).join('\n');
@@ -288,7 +335,7 @@ export async function sendEmailAlert(toEmail, alertData) {
     };
   }
 
-  const { eventType, incidentId, endpoint, timestamp } = alertData;
+  const { eventType, incidentId, endpoint, timestamp, teamSummary } = alertData;
   const isDown = eventType === 'OPEN';
   const isTest = eventType === 'TEST';
   const detailLine = formatCheckDetails(alertData);
@@ -305,6 +352,7 @@ export async function sendEmailAlert(toEmail, alertData) {
     `URL: ${endpoint.url}`,
     `Event: ${eventType}`,
     incidentId ? `Incident ID: #${incidentId}` : null,
+    `Team Scope: ${teamSummary}`,
     detailLine,
     `Time: ${timestamp}`,
   ].filter(Boolean).join('\n');
@@ -367,22 +415,33 @@ async function recordAlertLog(endpointId, incidentId, eventType, result) {
 }
 
 /**
- * Dispatches webhook, Slack DM (by email), and/or SMTP email notifications for OPEN, RESOLVED, or TEST events.
+ * Automatically dispatches Slack and/or email notifications for OPEN, RESOLVED, or TEST events.
+ * Resolves the endpoint owner's entire team (including manager) unless ALERT_OVERRIDE_EMAIL restricts recipients.
  */
 export async function notifyIncidentTransition(endpoint, eventType, incidentId = null, errorMessage = null, checkMeta = {}) {
-  const webhookUrl = (endpoint.webhook_url || endpoint.webhookUrl || process.env.SLACK_WEBHOOK_URL || '').trim();
-  const alertEmail = (endpoint.alert_email || endpoint.alertEmail || process.env.DEFAULT_ALERT_EMAIL || '').trim();
+  const webhookUrl = (process.env.SLACK_WEBHOOK_URL || endpoint.webhook_url || endpoint.webhookUrl || '').trim();
+  const overrideEmail = (process.env.ALERT_OVERRIDE_EMAIL || '').trim().toLowerCase();
 
-  if (!webhookUrl && !alertEmail) {
+  const teamMembers = await getTeamRecipients(endpoint.user_id);
+  const teamEmails = [...new Set(teamMembers.map(m => (m.email || '').trim().toLowerCase()).filter(Boolean))];
+  const fallbackEmail = (endpoint.alert_email || endpoint.alertEmail || process.env.DEFAULT_ALERT_EMAIL || '').trim().toLowerCase();
+
+  const targetEmails = overrideEmail
+    ? [overrideEmail]
+    : (teamEmails.length > 0 ? teamEmails : (fallbackEmail ? [fallbackEmail] : []));
+
+  if (!webhookUrl && targetEmails.length === 0) {
     return [];
   }
 
+  const teamSummary = formatTeamRoster(teamMembers, targetEmails);
   const alertData = {
     eventType,
     incidentId,
     endpoint,
     errorMessage,
     checkMeta,
+    teamSummary,
     timestamp: new Date().toISOString(),
   };
 
@@ -394,26 +453,18 @@ export async function notifyIncidentTransition(endpoint, eventType, incidentId =
     results.push(res);
   }
 
-  if (alertEmail) {
-    const hasSlackToken = Boolean((process.env.SLACK_BOT_TOKEN || '').trim());
-    const hasSmtp = Boolean(process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS);
+  const hasSlackToken = Boolean((process.env.SLACK_BOT_TOKEN || '').trim());
+  const hasSmtp = Boolean(process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS);
 
+  for (const email of targetEmails) {
     if (hasSlackToken) {
-      const slackRes = await sendSlackDmByEmail(alertEmail, alertData);
+      const slackRes = await sendSlackDmByEmail(email, alertData);
       await recordAlertLog(endpoint.id, incidentId, eventType, slackRes);
       results.push(slackRes);
     }
 
-    if (hasSmtp || (!hasSlackToken && !webhookUrl)) {
-      const emailRes = hasSlackToken || hasSmtp
-        ? await sendEmailAlert(alertEmail, alertData)
-        : {
-            channel: 'SLACK_DM',
-            recipient: alertEmail,
-            delivered: false,
-            responseStatus: 0,
-            details: `Set SLACK_BOT_TOKEN (or SLACK_WEBHOOK_URL / SMTP settings) in server/.env to deliver alerts to ${alertEmail}`,
-          };
+    if (hasSmtp) {
+      const emailRes = await sendEmailAlert(email, alertData);
       await recordAlertLog(endpoint.id, incidentId, eventType, emailRes);
       results.push(emailRes);
     }
