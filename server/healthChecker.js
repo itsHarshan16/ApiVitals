@@ -116,7 +116,11 @@ export async function executeHealthCheck(endpoint) {
           `INSERT INTO incidents (endpoint_id, status, error_message, opened_at) VALUES (?, 'OPEN', ?, NOW())`,
           [endpoint.id, incidentReason]
         );
-        await notifyIncidentTransition(endpoint, 'OPEN', incResult.insertId, incidentReason);
+        await notifyIncidentTransition(endpoint, 'OPEN', incResult.insertId, incidentReason, {
+          checkStatus: status,
+          httpStatusCode,
+          responseTimeMs,
+        });
       }
     } else {
       // If check succeeded (status == 'UP'), resolve any active OPEN incidents and notify recovery
@@ -129,7 +133,11 @@ export async function executeHealthCheck(endpoint) {
           `UPDATE incidents SET status = 'RESOLVED', resolved_at = NOW() WHERE endpoint_id = ? AND status = 'OPEN'`,
           [endpoint.id]
         );
-        await notifyIncidentTransition(endpoint, 'RESOLVED', openIncidents[0].id, null);
+        await notifyIncidentTransition(endpoint, 'RESOLVED', openIncidents[0].id, null, {
+          checkStatus: status,
+          httpStatusCode,
+          responseTimeMs,
+        });
       }
     }
 
