@@ -553,7 +553,9 @@ app.post('/api/endpoints', requireAuth, validators.createEndpoint, handleValidat
     if (cleanWebhook) {
       await validateUrlSafety(cleanWebhook);
     }
-    const cleanAlertEmail = (alertEmail || '').trim().toLowerCase();
+    const cleanAlertEmail = alertEmail !== undefined
+      ? (alertEmail || '').trim().toLowerCase()
+      : (process.env.DEFAULT_ALERT_EMAIL || '').trim().toLowerCase();
 
     const interval = Math.min(Math.max(Number(checkIntervalSeconds) || 300, 10), 86400);
     const method = (httpMethod || 'GET').toUpperCase();
@@ -812,10 +814,10 @@ app.post('/api/endpoints/:id/test-alert', requireAuth, async (req, res) => {
 
     const targetWebhook = req.body?.webhookUrl !== undefined
       ? String(req.body.webhookUrl || '').trim()
-      : (ep.webhook_url || '').trim();
+      : (ep.webhook_url || process.env.SLACK_WEBHOOK_URL || '').trim();
     const targetEmail = req.body?.alertEmail !== undefined
       ? String(req.body.alertEmail || '').trim().toLowerCase()
-      : (ep.alert_email || '').trim();
+      : (ep.alert_email || process.env.DEFAULT_ALERT_EMAIL || '').trim().toLowerCase();
 
     if (!targetWebhook && !targetEmail) {
       return res.status(400).json({ message: 'Enter a webhook URL or alert email address first.' });
@@ -829,7 +831,8 @@ app.post('/api/endpoints/:id/test-alert', requireAuth, async (req, res) => {
       { ...ep, webhook_url: targetWebhook, alert_email: targetEmail },
       'TEST',
       null,
-      null
+      null,
+      { checkStatus: 'TEST' }
     );
 
     res.json({
