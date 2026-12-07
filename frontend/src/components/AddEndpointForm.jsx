@@ -147,10 +147,10 @@ export default function AddEndpointForm({ onEndpointAdded }) {
             </label>
 
             <label style={{ flex: '1 1 220px' }}>
-              Alert Email
+              Slack / Alert Email
               <input
                 type="email"
-                placeholder="oncall@company.com"
+                placeholder="vvce24cse0475@vvce.ac.in"
                 value={alertEmail}
                 onChange={(e) => setAlertEmail(e.target.value)}
                 maxLength={255}

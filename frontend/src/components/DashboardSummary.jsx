@@ -178,7 +178,9 @@ export default function DashboardSummary({ refreshKey }) {
                   <Link to={`/endpoints/${alert.endpointId}`}>{alert.endpointName}</Link>
                 </td>
                 <td>
-                  <span className="badge badge-neutral">{alert.channel}</span>
+                  <span className="badge badge-neutral">
+                    {alert.channel === 'SLACK_DM' ? 'Slack DM' : alert.channel}
+                  </span>
                 </td>
                 <td>
                   <span className={`badge ${alert.eventType === 'OPEN' ? 'badge-down' : alert.eventType === 'RESOLVED' ? 'badge-up' : 'badge-neutral'}`}>
