@@ -243,8 +243,8 @@ export default function EditEndpointModal({ endpoint, onSave, onClose }) {
 
           <div className="form-group">
             <label htmlFor="edit-alert-email" className="form-label">
-              Alert Email
-              <span className="form-label-hint"> (notified when incident opens or resolves)</span>
+              Slack / Alert Email
+              <span className="form-label-hint"> (Slack DM by linked email or SMTP email)</span>
             </label>
             <div style={{ display: 'flex', gap: '0.5rem' }}>
               <input
@@ -254,7 +254,7 @@ export default function EditEndpointModal({ endpoint, onSave, onClose }) {
                 className="form-input"
                 value={form.alertEmail}
                 onChange={handleChange}
-                placeholder="oncall@company.com"
+                placeholder="vvce24cse0475@vvce.ac.in"
                 maxLength={255}
               />
               <button
