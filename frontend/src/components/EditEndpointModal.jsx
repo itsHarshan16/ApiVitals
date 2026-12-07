@@ -15,7 +15,7 @@
  */
 
 import { useState } from 'react';
-import { testEndpointAlert, updateEndpoint } from '../api/endpointsApi';
+import { updateEndpoint } from '../api/endpointsApi';
 
 const HTTP_METHODS = ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'HEAD', 'OPTIONS'];
 
@@ -26,14 +26,10 @@ export default function EditEndpointModal({ endpoint, onSave, onClose }) {
     httpMethod:           endpoint.httpMethod           || endpoint.http_method || 'GET',
     checkIntervalSeconds: endpoint.checkIntervalSeconds || endpoint.check_interval_seconds || 60,
     expectedStatusCode:   endpoint.expectedStatusCode   || endpoint.expected_status_code || '',
-    webhookUrl:           endpoint.webhookUrl           || endpoint.webhook_url || '',
-    alertEmail:           endpoint.alertEmail           || endpoint.alert_email || '',
     isActive:             endpoint.enabled              ?? endpoint.isActive ?? endpoint.is_active ?? true,
   });
 
   const [loading, setLoading] = useState(false);
-  const [testingAlert, setTestingAlert] = useState(false);
-  const [testResult, setTestResult] = useState(null);
   const [error,   setError]   = useState('');
 
   const handleChange = (e) => {
@@ -42,28 +38,6 @@ export default function EditEndpointModal({ endpoint, onSave, onClose }) {
       ...prev,
       [name]: type === 'checkbox' ? checked : value,
     }));
-  };
-
-  const handleTestAlert = async () => {
-    setError('');
-    setTestResult(null);
-    if (!form.webhookUrl.trim() && !form.alertEmail.trim()) {
-      setError('Enter a webhook URL or alert email address before testing.');
-      return;
-    }
-    setTestingAlert(true);
-    try {
-      const res = await testEndpointAlert(endpoint.id, {
-        webhookUrl: form.webhookUrl.trim(),
-        alertEmail: form.alertEmail.trim(),
-      });
-      setTestResult(res.data?.results || []);
-    } catch (err) {
-      const msg = err.response?.data?.message || err.response?.data?.error || 'Failed to send test alert.';
-      setError(msg);
-    } finally {
-      setTestingAlert(false);
-    }
   };
 
   const handleSubmit = async (e) => {
@@ -77,10 +51,6 @@ export default function EditEndpointModal({ endpoint, onSave, onClose }) {
     }
     if (!form.url.trim() || !/^https?:\/\/.+/.test(form.url.trim())) {
       setError('Please enter a valid URL starting with http:// or https://');
-      return;
-    }
-    if (form.webhookUrl.trim() && !/^https?:\/\/.+/.test(form.webhookUrl.trim())) {
-      setError('Webhook URL must start with http:// or https://');
       return;
     }
     const interval = Number(form.checkIntervalSeconds);
@@ -102,8 +72,6 @@ export default function EditEndpointModal({ endpoint, onSave, onClose }) {
         httpMethod:           form.httpMethod,
         checkIntervalSeconds: interval,
         expectedStatusCode:   statusCode,
-        webhookUrl:           form.webhookUrl.trim(),
-        alertEmail:           form.alertEmail.trim(),
         isActive:             form.isActive,
       };
       const response = await updateEndpoint(endpoint.id, payload);
@@ -222,62 +190,6 @@ export default function EditEndpointModal({ endpoint, onSave, onClose }) {
               max={599}
             />
           </div>
-
-          {/* Webhook URL & Alert Email */}
-          <div className="form-group">
-            <label htmlFor="edit-webhook" className="form-label">
-              Alert Webhook URL
-              <span className="form-label-hint"> (Slack, Discord, or generic JSON)</span>
-            </label>
-            <input
-              id="edit-webhook"
-              name="webhookUrl"
-              type="url"
-              className="form-input"
-              value={form.webhookUrl}
-              onChange={handleChange}
-              placeholder="https://hooks.slack.com/services/..."
-              maxLength={500}
-            />
-          </div>
-
-          <div className="form-group">
-            <label htmlFor="edit-alert-email" className="form-label">
-              Slack / Alert Email
-              <span className="form-label-hint"> (Slack DM by linked email or SMTP email)</span>
-            </label>
-            <div style={{ display: 'flex', gap: '0.5rem' }}>
-              <input
-                id="edit-alert-email"
-                name="alertEmail"
-                type="email"
-                className="form-input"
-                value={form.alertEmail}
-                onChange={handleChange}
-                placeholder="vvce24cse0475@vvce.ac.in"
-                maxLength={255}
-              />
-              <button
-                type="button"
-                className="btn btn--ghost"
-                onClick={handleTestAlert}
-                disabled={testingAlert || loading}
-                style={{ whiteSpace: 'nowrap', padding: '0.55rem 0.9rem', fontSize: '0.825rem' }}
-              >
-                {testingAlert ? 'Testing...' : 'Test Alert'}
-              </button>
-            </div>
-          </div>
-
-          {testResult && (
-            <div style={{ background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '8px', padding: '0.65rem 0.85rem', marginBottom: '1rem', fontSize: '0.825rem' }}>
-              {testResult.map((r, i) => (
-                <div key={i} style={{ color: r.delivered ? '#166534' : '#b45309' }}>
-                  <strong>{r.channel}:</strong> {r.details}
-                </div>
-              ))}
-            </div>
-          )}
 
           {/* Active toggle */}
           <div className="form-group form-group--checkbox">
