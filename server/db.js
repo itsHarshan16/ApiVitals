@@ -143,13 +143,13 @@ export async function initDb() {
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
     `);
 
-    // 5. Alert delivery logs table for webhook and email notifications
+    // 5. Alert delivery logs table for webhook, email, and Slack DM notifications
     await connection.query(`
       CREATE TABLE IF NOT EXISTS alert_logs (
         id BIGINT AUTO_INCREMENT PRIMARY KEY,
         incident_id BIGINT NULL,
         endpoint_id BIGINT NOT NULL,
-        channel ENUM('WEBHOOK', 'EMAIL') NOT NULL,
+        channel ENUM('WEBHOOK', 'EMAIL', 'SLACK_DM') NOT NULL,
         recipient VARCHAR(500) NOT NULL DEFAULT '',
         event_type ENUM('OPEN', 'RESOLVED', 'TEST') NOT NULL,
         delivered BOOLEAN NOT NULL DEFAULT FALSE,
@@ -162,6 +162,14 @@ export async function initDb() {
         INDEX idx_alerts_sent (sent_at DESC)
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
     `);
+
+    // Ensure alert_logs.channel supports SLACK_DM on existing databases
+    try {
+      await connection.query(`
+        ALTER TABLE alert_logs
+        MODIFY COLUMN channel ENUM('WEBHOOK', 'EMAIL', 'SLACK_DM') NOT NULL
+      `);
+    } catch (_) {}
 
     connection.release();
     console.log('[MySQL] Schema verification complete. Manager-Developer hierarchy with Approval Workflow ready.');
