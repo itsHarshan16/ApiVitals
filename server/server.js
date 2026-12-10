@@ -508,6 +508,7 @@ app.get('/api/endpoints', requireAuth, async (req, res) => {
           httpMethod: ep.http_method || 'GET',
           checkIntervalSeconds: ep.check_interval_seconds,
           expectedStatusCode: ep.expected_status_code,
+          timeoutMs: ep.timeout_ms || 5000,
           headers: ep.headers,
           webhookUrl: ep.webhook_url || '',
           alertEmail: ep.alert_email || '',
@@ -541,7 +542,7 @@ app.get('/api/endpoints', requireAuth, async (req, res) => {
 // Create Endpoint
 app.post('/api/endpoints', requireAuth, validators.createEndpoint, handleValidation, async (req, res) => {
   try {
-    const { name, url, checkIntervalSeconds, httpMethod, expectedStatusCode, headers, webhookUrl, alertEmail } = req.body;
+    const { name, url, checkIntervalSeconds, httpMethod, expectedStatusCode, timeoutMs, headers, webhookUrl, alertEmail } = req.body;
     if (!name || !url) {
       return res.status(400).json({ message: 'Name and URL are required.' });
     }
@@ -560,11 +561,12 @@ app.post('/api/endpoints', requireAuth, validators.createEndpoint, handleValidat
     const interval = Math.min(Math.max(Number(checkIntervalSeconds) || 300, 10), 86400);
     const method = (httpMethod || 'GET').toUpperCase();
     const expected = expectedStatusCode ? Number(expectedStatusCode) : null;
+    const clampedTimeout = Math.min(Math.max(Number(timeoutMs) || 5000, 1000), 30000);
     const customHeaders = headers && typeof headers === 'object' ? JSON.stringify(headers) : (headers || null);
 
     const [result] = await pool.query(
-      'INSERT INTO monitored_endpoints (user_id, name, url, http_method, check_interval_seconds, expected_status_code, headers, webhook_url, alert_email) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-      [req.user.id, name.trim(), cleanUrl, method, interval, expected, customHeaders, cleanWebhook, cleanAlertEmail]
+      'INSERT INTO monitored_endpoints (user_id, name, url, http_method, check_interval_seconds, expected_status_code, timeout_ms, headers, webhook_url, alert_email) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      [req.user.id, name.trim(), cleanUrl, method, interval, expected, clampedTimeout, customHeaders, cleanWebhook, cleanAlertEmail]
     );
 
     res.status(200).json({
@@ -574,6 +576,7 @@ app.post('/api/endpoints', requireAuth, validators.createEndpoint, handleValidat
       httpMethod: method,
       checkIntervalSeconds: interval,
       expectedStatusCode: expected,
+      timeoutMs: clampedTimeout,
       headers: customHeaders,
       webhookUrl: cleanWebhook,
       alertEmail: cleanAlertEmail,
@@ -607,6 +610,7 @@ app.get('/api/endpoints/:id', requireAuth, async (req, res) => {
       enabled: Boolean(ep.enabled),
       checkIntervalSeconds: ep.check_interval_seconds,
       expectedStatusCode: ep.expected_status_code,
+      timeoutMs: ep.timeout_ms || 5000,
       headers: ep.headers,
       webhookUrl: ep.webhook_url || '',
       alertEmail: ep.alert_email || '',
@@ -631,7 +635,7 @@ app.put('/api/endpoints/:id', requireAuth, validators.updateEndpoint, handleVali
       return res.status(404).json({ message: 'Endpoint not found or unauthorized.' });
     }
 
-    const { name, url, checkIntervalSeconds, enabled, isActive, httpMethod, expectedStatusCode, headers, webhookUrl, alertEmail } = req.body;
+    const { name, url, checkIntervalSeconds, enabled, isActive, httpMethod, expectedStatusCode, timeoutMs, headers, webhookUrl, alertEmail } = req.body;
     const newName = name !== undefined ? name.trim() : ep.name;
     const newUrl = url !== undefined ? url.trim() : ep.url;
     if (url !== undefined) {
@@ -648,11 +652,12 @@ app.put('/api/endpoints/:id', requireAuth, validators.updateEndpoint, handleVali
     const newEnabled = activeVal !== undefined ? (activeVal ? 1 : 0) : ep.enabled;
     const newMethod = httpMethod !== undefined ? httpMethod.toUpperCase() : (ep.http_method || 'GET');
     const newExpected = expectedStatusCode !== undefined ? (expectedStatusCode ? Number(expectedStatusCode) : null) : ep.expected_status_code;
+    const newTimeout = timeoutMs !== undefined ? Math.min(Math.max(Number(timeoutMs) || 5000, 1000), 30000) : (ep.timeout_ms || 5000);
     const newHeaders = headers !== undefined ? (typeof headers === 'object' ? JSON.stringify(headers) : headers) : ep.headers;
 
     await pool.query(
-      'UPDATE monitored_endpoints SET name = ?, url = ?, check_interval_seconds = ?, enabled = ?, http_method = ?, expected_status_code = ?, headers = ?, webhook_url = ?, alert_email = ? WHERE id = ?',
-      [newName, newUrl, newInterval, newEnabled, newMethod, newExpected, newHeaders, newWebhook, newAlertEmail, ep.id]
+      'UPDATE monitored_endpoints SET name = ?, url = ?, check_interval_seconds = ?, enabled = ?, http_method = ?, expected_status_code = ?, timeout_ms = ?, headers = ?, webhook_url = ?, alert_email = ? WHERE id = ?',
+      [newName, newUrl, newInterval, newEnabled, newMethod, newExpected, newTimeout, newHeaders, newWebhook, newAlertEmail, ep.id]
     );
 
     res.json({
@@ -662,6 +667,7 @@ app.put('/api/endpoints/:id', requireAuth, validators.updateEndpoint, handleVali
       httpMethod: newMethod,
       checkIntervalSeconds: newInterval,
       expectedStatusCode: newExpected,
+      timeoutMs: newTimeout,
       headers: newHeaders,
       webhookUrl: newWebhook,
       alertEmail: newAlertEmail,
@@ -728,28 +734,46 @@ app.post('/api/endpoints/:id/check', requireAuth, async (req, res) => {
   }
 });
 
-// Telemetry History
-app.get('/api/endpoints/:id/history', requireAuth, async (req, res) => {
+// Telemetry History (supports ?hours=24|168|720 and calculates min/avg/p95/max latency)
+app.get('/api/endpoints/:id/history', requireAuth, validators.historyQuery, handleValidation, async (req, res) => {
   try {
     const ep = await getAccessibleEndpoint(req.params.id, req.user);
     if (!ep) {
       return res.status(404).json({ message: 'Endpoint not found or unauthorized.' });
     }
 
-    const [history] = await pool.query(
-      `SELECT id, status, http_status_code AS httpStatusCode, response_time_ms AS responseTimeMs,
-              error_message AS errorMessage, checked_at AS checkedAt
-       FROM monitoring_results
-       WHERE endpoint_id = ?
-       ORDER BY checked_at DESC LIMIT 50`,
-      [ep.id]
-    );
+    const hours = req.query.hours ? Math.min(Math.max(Number(req.query.hours), 1), 720) : null;
+    const limit = req.query.limit ? Math.min(Math.max(Number(req.query.limit), 1), 500) : (hours ? 200 : 100);
 
-    // Calculate latency metrics
-    const latencies = history.map(h => Number(h.responseTimeMs)).filter(t => !isNaN(t) && t > 0);
-    const minLatency = latencies.length > 0 ? Math.min(...latencies) : 0;
-    const maxLatency = latencies.length > 0 ? Math.max(...latencies) : 0;
+    let historyQuery = `
+      SELECT id, status, http_status_code AS httpStatusCode, response_time_ms AS responseTimeMs,
+             error_message AS errorMessage, checked_at AS checkedAt
+      FROM monitoring_results
+      WHERE endpoint_id = ?
+    `;
+    const queryParams = [ep.id];
+
+    if (hours) {
+      historyQuery += ' AND checked_at >= NOW() - INTERVAL ? HOUR';
+      queryParams.push(hours);
+    }
+
+    historyQuery += ' ORDER BY checked_at DESC LIMIT ?';
+    queryParams.push(limit);
+
+    const [history] = await pool.query(historyQuery, queryParams);
+
+    // Calculate latency metrics including p95
+    const latencies = history
+      .map(h => Number(h.responseTimeMs))
+      .filter(t => !isNaN(t) && t >= 0)
+      .sort((a, b) => a - b);
+
+    const minLatency = latencies.length > 0 ? latencies[0] : 0;
+    const maxLatency = latencies.length > 0 ? latencies[latencies.length - 1] : 0;
     const avgLatency = latencies.length > 0 ? Math.round(latencies.reduce((a, b) => a + b, 0) / latencies.length) : 0;
+    const p95Index = latencies.length > 0 ? Math.min(latencies.length - 1, Math.ceil(latencies.length * 0.95) - 1) : 0;
+    const p95Latency = latencies.length > 0 ? latencies[p95Index] : 0;
     const upCount = history.filter(h => h.status === 'UP').length;
     const uptimeRate = history.length > 0 ? Math.round((upCount / history.length) * 1000) / 10 : 100;
 
@@ -761,10 +785,55 @@ app.get('/api/endpoints/:id/history', requireAuth, async (req, res) => {
         minLatency,
         maxLatency,
         avgLatency,
+        p95Latency,
       }
     });
   } catch (err) {
     res.status(500).json({ message: 'Failed to fetch telemetry history.' });
+  }
+});
+
+// Export Telemetry History as CSV
+function escapeCsvCell(value) {
+  const str = value === null || value === undefined ? '' : String(value);
+  const safeStr = /^[=+\-@\t\r]/.test(str) ? `'${str}` : str;
+  if (/[",\n\r]/.test(safeStr)) {
+    return `"${safeStr.replace(/"/g, '""')}"`;
+  }
+  return safeStr;
+}
+
+app.get('/api/endpoints/:id/export', requireAuth, async (req, res) => {
+  try {
+    const ep = await getAccessibleEndpoint(req.params.id, req.user);
+    if (!ep) {
+      return res.status(404).json({ message: 'Endpoint not found or unauthorized.' });
+    }
+
+    const [rows] = await pool.query(
+      `SELECT id, checked_at AS checkedAt, status, http_status_code AS httpStatusCode,
+              response_time_ms AS responseTimeMs, error_message AS errorMessage
+       FROM monitoring_results
+       WHERE endpoint_id = ?
+       ORDER BY checked_at DESC LIMIT 500`,
+      [ep.id]
+    );
+
+    const header = 'id,checked_at,status,http_status_code,response_time_ms,error_message';
+    const csvRows = rows.map(r => [
+      escapeCsvCell(r.id),
+      escapeCsvCell(r.checkedAt instanceof Date ? r.checkedAt.toISOString() : r.checkedAt),
+      escapeCsvCell(r.status),
+      escapeCsvCell(r.httpStatusCode),
+      escapeCsvCell(r.responseTimeMs),
+      escapeCsvCell(r.errorMessage),
+    ].join(','));
+
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="apivitals-endpoint-${ep.id}-history.csv"`);
+    res.send([header, ...csvRows].join('\n'));
+  } catch (err) {
+    res.status(500).json({ message: 'Failed to export telemetry CSV.' });
   }
 });
 
