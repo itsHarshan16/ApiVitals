@@ -94,6 +94,7 @@ export async function initDb() {
         http_method ENUM('GET','POST','PUT','DELETE','PATCH','HEAD','OPTIONS') NOT NULL DEFAULT 'GET',
         check_interval_seconds INT NOT NULL DEFAULT 300,
         expected_status_code INT NULL,
+        timeout_ms INT NOT NULL DEFAULT 5000,
         headers TEXT NULL,
         webhook_url VARCHAR(500) NOT NULL DEFAULT '',
         alert_email VARCHAR(255) NOT NULL DEFAULT '',
@@ -108,7 +109,8 @@ export async function initDb() {
     // Ensure columns exist on existing databases
     await addColumnIfMissing(connection, 'monitored_endpoints', 'http_method', "ENUM('GET','POST','PUT','DELETE','PATCH','HEAD','OPTIONS') NOT NULL DEFAULT 'GET' AFTER url");
     await addColumnIfMissing(connection, 'monitored_endpoints', 'expected_status_code', 'INT NULL AFTER check_interval_seconds');
-    await addColumnIfMissing(connection, 'monitored_endpoints', 'headers', 'TEXT NULL AFTER expected_status_code');
+    await addColumnIfMissing(connection, 'monitored_endpoints', 'timeout_ms', 'INT NOT NULL DEFAULT 5000 AFTER expected_status_code');
+    await addColumnIfMissing(connection, 'monitored_endpoints', 'headers', 'TEXT NULL AFTER timeout_ms');
     await addColumnIfMissing(connection, 'monitored_endpoints', 'webhook_url', "VARCHAR(500) NOT NULL DEFAULT '' AFTER headers");
     await addColumnIfMissing(connection, 'monitored_endpoints', 'alert_email', "VARCHAR(255) NOT NULL DEFAULT '' AFTER webhook_url");
 
