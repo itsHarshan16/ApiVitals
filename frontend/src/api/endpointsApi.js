@@ -9,11 +9,10 @@ export const deleteEndpoint = (id) => api.delete(`/endpoints/${id}`);
 export const toggleEndpoint = (id) => api.patch(`/endpoints/${id}/toggle`);
 export const triggerCheck = (id) => api.post(`/endpoints/${id}/check`);
 
-// History, Incidents & Alerts
-export const getEndpointHistory = (id) => api.get(`/endpoints/${id}/history`);
+// History & Incidents
+export const getEndpointHistory = (id, params = {}) => api.get(`/endpoints/${id}/history`, { params });
+export const exportEndpointHistory = (id) => api.get(`/endpoints/${id}/export`, { responseType: 'blob' });
 export const getIncidents = () => api.get('/incidents');
-export const getAlerts = () => api.get('/alerts');
-export const testEndpointAlert = (id, payload = {}) => api.post(`/endpoints/${id}/test-alert`, payload);
 export const getDashboardSummary = () => api.get('/dashboard/summary');
 
 // Team Management (Manager only)

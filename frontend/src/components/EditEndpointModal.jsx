@@ -26,6 +26,8 @@ export default function EditEndpointModal({ endpoint, onSave, onClose }) {
     httpMethod:           endpoint.httpMethod           || endpoint.http_method || 'GET',
     checkIntervalSeconds: endpoint.checkIntervalSeconds || endpoint.check_interval_seconds || 60,
     expectedStatusCode:   endpoint.expectedStatusCode   || endpoint.expected_status_code || '',
+    timeoutMs:            endpoint.timeoutMs            || endpoint.timeout_ms || 5000,
+    headers:              endpoint.headers              || '',
     isActive:             endpoint.enabled              ?? endpoint.isActive ?? endpoint.is_active ?? true,
   });
 
@@ -63,6 +65,24 @@ export default function EditEndpointModal({ endpoint, onSave, onClose }) {
       setError('Expected status code must be between 100 and 599.');
       return;
     }
+    const timeoutVal = Number(form.timeoutMs);
+    if (!timeoutVal || timeoutVal < 1000 || timeoutVal > 30000) {
+      setError('Request timeout must be between 1000 and 30000 ms.');
+      return;
+    }
+    const trimmedHeaders = form.headers.trim();
+    if (trimmedHeaders.startsWith('{')) {
+      try {
+        const parsed = JSON.parse(trimmedHeaders);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          setError('Custom headers JSON must be a key-value object.');
+          return;
+        }
+      } catch (_) {
+        setError('Custom headers contain invalid JSON.');
+        return;
+      }
+    }
 
     setLoading(true);
     try {
@@ -72,6 +92,8 @@ export default function EditEndpointModal({ endpoint, onSave, onClose }) {
         httpMethod:           form.httpMethod,
         checkIntervalSeconds: interval,
         expectedStatusCode:   statusCode,
+        timeoutMs:            timeoutVal,
+        headers:              trimmedHeaders || null,
         isActive:             form.isActive,
       };
       const response = await updateEndpoint(endpoint.id, payload);
@@ -172,22 +194,59 @@ export default function EditEndpointModal({ endpoint, onSave, onClose }) {
             </div>
           </div>
 
-          {/* Expected Status Code */}
+          {/* Expected Status Code + Timeout in one row */}
+          <div className="form-row">
+            <div className="form-group form-group--half">
+              <label htmlFor="edit-status" className="form-label">
+                Expected Status Code
+                <span className="form-label-hint"> (blank = 2xx)</span>
+              </label>
+              <input
+                id="edit-status"
+                name="expectedStatusCode"
+                type="number"
+                className="form-input"
+                value={form.expectedStatusCode}
+                onChange={handleChange}
+                placeholder="200"
+                min={100}
+                max={599}
+              />
+            </div>
+
+            <div className="form-group form-group--half">
+              <label htmlFor="edit-timeout" className="form-label">
+                Timeout (ms)
+              </label>
+              <input
+                id="edit-timeout"
+                name="timeoutMs"
+                type="number"
+                className="form-input"
+                value={form.timeoutMs}
+                onChange={handleChange}
+                min={1000}
+                max={30000}
+                step={500}
+              />
+            </div>
+          </div>
+
+          {/* Custom Request Headers */}
           <div className="form-group">
-            <label htmlFor="edit-status" className="form-label">
-              Expected Status Code
-              <span className="form-label-hint"> (optional — blank = any 2xx)</span>
+            <label htmlFor="edit-headers" className="form-label">
+              Custom Request Headers
+              <span className="form-label-hint"> (optional JSON object)</span>
             </label>
-            <input
-              id="edit-status"
-              name="expectedStatusCode"
-              type="number"
+            <textarea
+              id="edit-headers"
+              name="headers"
               className="form-input"
-              value={form.expectedStatusCode}
+              rows={2}
+              value={form.headers}
               onChange={handleChange}
-              placeholder="200"
-              min={100}
-              max={599}
+              placeholder='{"Authorization": "Bearer your-token"}'
+              style={{ fontFamily: 'monospace', fontSize: '0.85rem', resize: 'vertical' }}
             />
           </div>
 
