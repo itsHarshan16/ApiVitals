@@ -75,6 +75,16 @@ module.exports = (sequelize) => {
         max: { args: [599], msg: 'Status code must be ≤ 599' },
       },
     },
+    timeoutMs: {
+      type: DataTypes.INTEGER.UNSIGNED,
+      allowNull: false,
+      defaultValue: 5000,
+      field: 'timeout_ms',
+      validate: {
+        min: { args: [1000], msg: 'Timeout must be at least 1000 ms' },
+        max: { args: [30000], msg: 'Timeout must not exceed 30000 ms' },
+      },
+    },
     headers: {
       type: DataTypes.TEXT,
       allowNull: true,

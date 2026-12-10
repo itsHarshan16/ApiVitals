@@ -71,6 +71,9 @@ export const validators = {
     body('expectedStatusCode').optional({ nullable: true })
       .isInt({ min: 100, max: 599 })
       .withMessage('Expected status code must be 100–599'),
+    body('timeoutMs').optional()
+      .isInt({ min: 1000, max: 30000 })
+      .withMessage('Timeout must be between 1000 and 30000 ms'),
 
     body('headers').optional({ nullable: true })
       .isString()
@@ -102,6 +105,9 @@ export const validators = {
     body('expectedStatusCode').optional({ nullable: true })
       .isInt({ min: 100, max: 599 })
       .withMessage('Expected status code must be 100–599'),
+    body('timeoutMs').optional()
+      .isInt({ min: 1000, max: 30000 })
+      .withMessage('Timeout must be between 1000 and 30000 ms'),
     body('headers').optional({ nullable: true })
       .isString()
       .withMessage('Headers must be a string format'),
@@ -121,6 +127,7 @@ export const validators = {
     param('id').isInt({ min: 1 }).withMessage('Endpoint ID must be a positive integer'),
     query('limit').optional().isInt({ min: 1, max: 500 }).withMessage('Limit must be 1–500'),
     query('page').optional().isInt({ min: 1 }).withMessage('Page must be a positive integer'),
+    query('hours').optional().isInt({ min: 1, max: 720 }).withMessage('Hours must be 1–720'),
   ],
 
   /** DELETE /api/endpoints/:id */
