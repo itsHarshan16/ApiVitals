@@ -16,18 +16,24 @@ export async function executeHealthCheck(endpoint) {
 
   const method = (endpoint.http_method || endpoint.httpMethod || 'GET').toUpperCase();
   const expectedStatus = endpoint.expected_status_code || endpoint.expectedStatusCode || null;
+  const timeoutMs = Math.min(Math.max(Number(endpoint.timeout_ms || endpoint.timeoutMs) || 5000, 1000), 30000);
 
   // Parse custom headers if configured
   const requestHeaders = {
     'User-Agent': 'APIVitals-Monitor/1.0',
     'Accept': '*/*',
   };
+  const blockedHeaders = new Set(['host', 'content-length', 'connection']);
 
   if (endpoint.headers) {
     try {
       const parsed = typeof endpoint.headers === 'string' ? JSON.parse(endpoint.headers) : endpoint.headers;
-      if (parsed && typeof parsed === 'object') {
-        Object.assign(requestHeaders, parsed);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        for (const [k, v] of Object.entries(parsed)) {
+          if (k && !blockedHeaders.has(k.toLowerCase())) {
+            requestHeaders[k] = String(v);
+          }
+        }
       }
     } catch (_) {
       // If plain text key:value format
@@ -37,7 +43,9 @@ export async function executeHealthCheck(endpoint) {
         if (idx > 0) {
           const k = line.substring(0, idx).trim();
           const v = line.substring(idx + 1).trim();
-          if (k) requestHeaders[k] = v;
+          if (k && !blockedHeaders.has(k.toLowerCase())) {
+            requestHeaders[k] = v;
+          }
         }
       }
     }
@@ -47,9 +55,9 @@ export async function executeHealthCheck(endpoint) {
     // Edge case 1: SSRF Validation
     await validateUrlSafety(endpoint.url);
 
-    // Edge case 2: Timeouts (5-second hard limit via AbortController)
+    // Edge case 2: Configurable timeout (1s-30s, default 5s via AbortController)
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 5000);
+    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
 
     const response = await fetch(endpoint.url, {
       method: method,
@@ -85,7 +93,7 @@ export async function executeHealthCheck(endpoint) {
 
     if (err.name === 'AbortError') {
       status = 'TIMEOUT';
-      errorMessage = 'Connection timed out after 5000ms';
+      errorMessage = `Connection timed out after ${timeoutMs}ms`;
     } else if (err.message && err.message.startsWith('SSRF Protection:')) {
       status = 'BLOCKED';
       errorMessage = err.message;
