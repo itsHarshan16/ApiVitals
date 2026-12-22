@@ -24,7 +24,26 @@ dotenv.config({ path: path.join(__dirname, '..', '.env') });
 const app = express();
 const PORT = Number(process.env.PORT) || 5000;
 
-app.use(cors());
+const allowedOrigins = (process.env.CORS_ORIGIN || '')
+  .split(',')
+  .map((o) => o.trim().replace(/\/+$/, ''))
+  .filter(Boolean);
+
+app.use(
+  cors(
+    allowedOrigins.length > 0
+      ? {
+          origin(origin, callback) {
+            if (!origin || allowedOrigins.includes(origin)) {
+              return callback(null, true);
+            }
+            return callback(new Error(`Origin ${origin} not allowed by CORS`));
+          },
+          credentials: true,
+        }
+      : undefined
+  )
+);
 app.use(express.json());
 app.use(requestLogger);
 
